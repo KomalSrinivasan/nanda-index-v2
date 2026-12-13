@@ -1,23 +1,35 @@
 import cors from '@fastify/cors';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { buildConfig } from '../config/index.js';
 
+/** The public read surface: any origin may call it, without credentials. */
+function isPublicRead(request: FastifyRequest): boolean {
+  const method = request.method === 'OPTIONS'
+    ? String(request.headers['access-control-request-method'] ?? '').toUpperCase()
+    : request.method;
+  return method === 'GET' || method === 'HEAD' || /^\/api\/ard(\/|\?|$)/.test(request.url);
+}
+
 /**
- * CORS for v1 — all origins allowed, without credentials.
- * TODO v2: restrict to an explicit allow-list per environment.
+ * CORS. Reads (GET/HEAD) and the ARD protocol routes are open to every origin
+ * with `*`. Every other route answers only the web app (FRONTEND_URL) and the
+ * origins in CORS_ALLOWED_ORIGINS, so a third-party page cannot drive a
+ * signed-in visitor's browser through mutating or authenticated calls (#88).
  *
- * Only the web app's own origin (FRONTEND_URL) may send credentials (cookies):
- * its OAuth callback page POSTs to /auth/exchange with the HttpOnly login
- * nonce cookie. Every other origin still gets a plain, credential-less answer,
- * so it can only send credentials it already holds (a bearer token).
+ * Only FRONTEND_URL may send credentials (cookies): its OAuth callback page
+ * POSTs to /auth/exchange with the HttpOnly login nonce cookie.
  */
 export async function registerCors(fastify: FastifyInstance): Promise<void> {
-  const frontendOrigin = new URL(buildConfig().frontendUrl).origin;
+  const config = buildConfig();
+  const frontendOrigin = new URL(config.frontendUrl).origin;
+  const allowed = new Set([frontendOrigin, ...config.corsAllowedOrigins]);
   await fastify.register(cors, {
     delegator: (request, callback) => {
+      const origin = request.headers.origin;
+      const trusted = origin !== undefined && allowed.has(origin);
       callback(null, {
-        origin: true,
-        credentials: request.headers.origin === frontendOrigin,
+        origin: trusted ? origin : isPublicRead(request) ? '*' : false,
+        credentials: origin === frontendOrigin,
         methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS', 'HEAD'],
         allowedHeaders: ['Content-Type', 'Authorization'],
       });

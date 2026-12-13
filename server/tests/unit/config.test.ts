@@ -4,6 +4,7 @@ import {
   requireEnv,
   optionalEnv,
   parsePositiveInt,
+  parseOrigins,
   buildConfig,
 } from '../../src/config/index.js';
 
@@ -71,6 +72,23 @@ describe('parsePositiveInt', () => {
     (raw) => {
       const exitSpy = mockExit();
       expect(() => parsePositiveInt('KEY', raw)).toThrow('__mock_exit__');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+    },
+  );
+});
+
+describe('parseOrigins', () => {
+  it('reads a comma-separated list of origins', () => {
+    expect(parseOrigins('KEY', ' https://my.nandaindex.org, http://localhost:3002/ ,')).toEqual([
+      'https://my.nandaindex.org', 'http://localhost:3002',
+    ]);
+  });
+
+  it.each([['https://example.org/app'], ['*'], ['example.org'], ['ftp://example.org']])(
+    'exits on something that is not an http(s) origin: "%s"',
+    (raw) => {
+      const exitSpy = mockExit();
+      expect(() => parseOrigins('KEY', raw)).toThrow('__mock_exit__');
       expect(exitSpy).toHaveBeenCalledWith(1);
     },
   );

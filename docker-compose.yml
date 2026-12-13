@@ -51,6 +51,7 @@ services:
       COMMUNITY_CONTACT_EMAIL: ${COMMUNITY_CONTACT_EMAIL:-}
       COMMUNITY_CONTACT_CC: ${COMMUNITY_CONTACT_CC:-}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-10}
       # PostHog: anonymous account/entry lifecycle counts (server/src/services/analytics.ts).
       # Same project key as the web app; off when unset.

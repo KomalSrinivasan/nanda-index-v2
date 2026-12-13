@@ -191,6 +191,9 @@ export interface Config {
    *  request. */
   readonly indexStatsCacheSeconds: number;
   readonly frontendUrl: string;
+  /** Extra web origins (CORS_ALLOWED_ORIGINS) that may call mutating and
+   *  authenticated routes from a browser. FRONTEND_URL is always allowed. */
+  readonly corsAllowedOrigins: readonly string[];
   readonly signing: SigningConfig;
   /** Public base URL this API is reachable at — used to build absolute
    *  endpoint URLs in the /api/ard registry descriptor. */
@@ -361,6 +364,7 @@ export function buildConfig(): Config {
       'INDEX_STATS_CACHE_SECONDS', optionalEnv('INDEX_STATS_CACHE_SECONDS', '60'),
     ),
     frontendUrl: optionalEnv('FRONTEND_URL', 'http://localhost:3000'),
+    corsAllowedOrigins: parseOrigins('CORS_ALLOWED_ORIGINS', optionalEnv('CORS_ALLOWED_ORIGINS', '')),
     signing: {
       privateKey: rawSigningKey ? rawSigningKey.replace(/\\n/g, '\n') : undefined,
       keyId:      optionalEnv('SIGNING_KEY_ID', 'garr-dev-unspecified'),
@@ -403,6 +407,18 @@ export function parseAdminEmails(raw: string): string[] {
     .split(',')
     .map((email) => email.trim().toLowerCase())
     .filter((email) => email.length > 0);
+}
+
+/** Comma-separated origins, each normalised to scheme://host[:port]. FATAL on anything else. */
+export function parseOrigins(key: string, raw: string): string[] {
+  return raw.split(',').map((value) => value.trim()).filter(Boolean).map((value) => {
+    try {
+      const url = new URL(value);
+      if (['http:', 'https:'].includes(url.protocol) && url.origin === value.replace(/\/$/, '')) return url.origin;
+    } catch { /* reported below */ }
+    console.error(`FATAL: env var ${key} must list http(s) origins like https://example.org (got "${value}")`);
+    return process.exit(1);
+  });
 }
 
 function parseNonNegativeInt(key: string, raw: string): number {

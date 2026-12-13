@@ -64,8 +64,8 @@ describe('Analytics events from account and entry routes', () => {
     const first = await fastify.inject({ method: 'POST', url: '/auth/register', payload });
     const duplicate = await fastify.inject({ method: 'POST', url: '/auth/register', payload });
 
-    expect(first.statusCode).toBe(201);
-    expect(duplicate.statusCode).toBe(409);
+    expect(first.statusCode).toBe(202);
+    expect(duplicate.statusCode).toBe(202);
     expect(capture.mock.calls).toEqual([['user_signed_up', { method: 'email' }]]);
     expect(sentPayloads()).not.toContain('example.com');
   });

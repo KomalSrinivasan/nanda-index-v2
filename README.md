@@ -270,8 +270,12 @@ Choose your registration type, fill in the form, and verify your email. Personal
 ### Via the API
 
 ```bash
-# Step 1: Create an account
+# Step 1: Create an account, open the emailed link, then sign in
 curl -X POST https://api.nandaindex.org/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"you@example.com","password":"yourpassword"}'
+# Returns 202 { "ok": true }, whether or not the email already has an account
+curl -X POST https://api.nandaindex.org/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"you@example.com","password":"yourpassword"}'
 # Returns: { "token": "eyJ..." }
@@ -369,7 +373,7 @@ Identifiers follow ARD's `urn:air:<publisher-FQDN>:<namespace...>:<short-name>`.
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| `POST` | `/auth/register` | `{ email, password, display_name? }` | `{ token }` |
+| `POST` | `/auth/register` | `{ email, password, display_name? }` | `202 { ok }`, emails a verification link |
 | `POST` | `/auth/login` | `{ email, password }` | `{ token }` |
 | `GET`  | `/api/v1/me` | — | User profile + org memberships |
 | `GET`  | `/auth/providers` | — | `{ google, github }` |

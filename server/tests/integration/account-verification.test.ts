@@ -5,6 +5,7 @@ import { getSql, closeSql } from '../../src/db/client.js';
 import { upsertUser, findUserByEmail } from '../../src/db/queries/users.js';
 import { issueAccountVerifyToken, consumeAccountVerifyToken } from '../../src/db/queries/accountVerification.js';
 import { isOperator } from '../../src/services/operators.js';
+import { createPasswordHasher } from '../../src/lib/password.js';
 
 const PW = 'correct-horse-battery';
 const ORG_PREFIX = 'acctv-';
@@ -36,7 +37,16 @@ async function registerAndCaptureToken(app: FastifyInstance, email: string) {
   const line = logSpy.mock.calls.map(c => String(c[0])).find(l => l.includes('/verify-account?token='));
   logSpy.mockRestore();
   const verifyToken = line?.match(/token=([a-f0-9]+)/)?.[1];
-  return { res, sessionToken: res.json().token as string, verifyToken };
+  // Registration returns no session (#143); sign one so session-only routes can be exercised.
+  const user = await findUserByEmail(email);
+  const sessionToken = user
+    ? app.jwt.sign({ userId: user.id, email: user.email, displayName: null, tokenVersion: user.tokenVersion })
+    : '';
+  return { res, sessionToken, verifyToken };
+}
+
+function login(app: FastifyInstance, email: string) {
+  return app.inject({ method: 'POST', url: '/auth/login', payload: { email, password: PW } });
 }
 
 function verifyAccount(app: FastifyInstance, token: string) {
@@ -64,17 +74,75 @@ describe('account email verification', () => {
   });
 
   describe('registration', () => {
-    it('creates an unverified account, returns a session, and emails a verify link', async () => {
+    it('creates an unverified account and emails a verify link, without returning a session', async () => {
       const { res, verifyToken } = await registerAndCaptureToken(app, 'acctv-register@example.com');
 
-      expect(res.statusCode).toBe(201);
-      expect(res.json().token).toEqual(expect.any(String));
+      expect(res.statusCode).toBe(202);
+      expect(res.json()).toEqual({ ok: true });
       expect(verifyToken).toMatch(/^[a-f0-9]{64}$/);
 
       const user = await findUserByEmail('acctv-register@example.com');
       expect(user?.emailVerified).toBe(false);
       // Only a hash is stored, never the raw emailed token.
       expect(user?.emailVerifyToken).not.toBe(verifyToken);
+    });
+
+    it('answers a taken email exactly as it answers a new one (#143)', async () => {
+      const verified = 'acctv-taken@example.com';
+      await registerAndCaptureToken(app, verified);
+      await getSql()`UPDATE users SET email_verified = TRUE WHERE email = ${verified}`;
+
+      const fresh = await registerAndCaptureToken(app, 'acctv-fresh@example.com');
+      const taken = await app.inject({
+        method: 'POST', url: '/auth/register', payload: { email: verified, password: 'another-horse-battery' },
+      });
+      expect(taken.statusCode).toBe(fresh.res.statusCode);
+      expect(taken.body).toBe(fresh.res.body);
+      expect(await createPasswordHasher(1).verify(PW, (await findUserByEmail(verified))?.passwordHash)).toBe(true);
+    });
+
+    it('signs a new account in only after its email link is opened, failing like a wrong password before', async () => {
+      const email = 'acctv-login@example.com';
+      const { verifyToken } = await registerAndCaptureToken(app, email);
+      const wrong = await app.inject({ method: 'POST', url: '/auth/login', payload: { email, password: 'wrong-horse-battery' } });
+
+      const early = await login(app, email);
+      expect(early.statusCode).toBe(401);
+      expect(early.body).toBe(wrong.body);
+
+      expect((await verifyAccount(app, verifyToken!)).statusCode).toBe(200);
+      const after = await login(app, email);
+      expect(after.statusCode).toBe(200);
+      expect(after.json().token).toEqual(expect.any(String));
+    });
+
+    it('still signs in an unverified password account that already belongs to an org', async () => {
+      const email = 'acctv-legacy@example.com';
+      const { sessionToken } = await registerAndCaptureToken(app, email);
+      const user = await findUserByEmail(email);
+      await getSql()`UPDATE users SET email_verified = TRUE WHERE id = ${user!.id}`;
+      expect((await app.inject({
+        method: 'POST', url: '/api/v1/orgs', headers: auth(sessionToken), payload: orgPayload('acctv-legacy'),
+      })).statusCode).toBe(201);
+      await getSql()`UPDATE users SET email_verified = FALSE WHERE id = ${user!.id}`;
+
+      expect((await login(app, email)).statusCode).toBe(200);
+    });
+
+    it('emails a fresh link when an unverified account registers again', async () => {
+      const email = 'acctv-again@example.com';
+      const { verifyToken: first } = await registerAndCaptureToken(app, email);
+      await getSql()`UPDATE users SET email_verify_sent_at = NOW() - INTERVAL '2 minutes' WHERE email = ${email}`;
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const again = await app.inject({ method: 'POST', url: '/auth/register', payload: { email, password: PW } });
+      const line = logSpy.mock.calls.map(c => String(c[0])).find(l => l.includes('/verify-account?token='));
+      logSpy.mockRestore();
+      expect(again.statusCode).toBe(202);
+      const second = line?.match(/token=([a-f0-9]+)/)?.[1];
+      expect(second).toMatch(/^[a-f0-9]{64}$/);
+      expect(second).not.toBe(first);
+      expect((await verifyAccount(app, second!)).statusCode).toBe(200);
     });
 
     it('reports email_verified=false on GET /api/v1/me', async () => {

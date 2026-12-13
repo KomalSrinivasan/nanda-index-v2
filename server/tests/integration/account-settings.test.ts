@@ -4,8 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { FastifyInstance } from 'fastify';
 import { buildServer } from '../../src/server.js';
 import { getSql, closeSql } from '../../src/db/client.js';
+import { createVerifiedPasswordUser } from '../helpers/verifiedPasswordUser.js';
 import {
-  createUserWithPassword,
   findUserById,
   upsertUser,
   type User,
@@ -37,7 +37,7 @@ async function user(provider: 'email' | 'google' = 'email', verified = true) {
   const email = `account-settings-${++sequence}@example.com`;
   const row =
     provider === 'email'
-      ? await createUserWithPassword(email, hash, 'Initial name')
+      ? await createVerifiedPasswordUser(email, hash, 'Initial name')
       : await upsertUser({
           email,
           displayName: 'Provider name',
@@ -555,7 +555,7 @@ describe('new password UTF-8 byte limits', () => {
       ['emoji', '🧪'.repeat(18)],
     ])(`accepts a 72-byte %s password for ${kind}`, async (_label, password) => {
       const res = await submit(kind, password);
-      expect(res.statusCode).toBe(kind === 'register' ? 201 : 200);
+      expect(res.statusCode).toBe(kind === 'register' ? 202 : 200);
     });
     it.each([
       ['ASCII', 'a'.repeat(73)],
@@ -571,7 +571,7 @@ describe('new password UTF-8 byte limits', () => {
   it('keeps legacy long credentials usable for login and current-password confirmation', async () => {
     const legacy = 'é'.repeat(50);
     const address = `account-settings-legacy-${++sequence}@example.com`;
-    const owner = await createUserWithPassword(
+    const owner = await createVerifiedPasswordUser(
       address,
       await bcrypt.hash(legacy, 10),
       'Legacy account',

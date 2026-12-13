@@ -165,17 +165,16 @@ export async function getAuthProviders(): Promise<{ google: boolean; github: boo
   return request<{ google: boolean; github: boolean }>('/auth/providers');
 }
 
-/** POST /auth/register — create account with email + password. Returns JWT. */
+/** POST /auth/register: same answer whether or not the email is taken; the account signs in after its email link is opened. */
 export async function registerWithPassword(
   email: string,
   password: string,
   displayName?: string,
-): Promise<string> {
-  const res = await request<{ token: string }>("/auth/register", {
+): Promise<void> {
+  await request<{ ok: boolean }>("/auth/register", {
     method: "POST",
     body: JSON.stringify({ email, password, display_name: displayName }),
   });
-  return res.token;
 }
 
 /** POST /auth/login — sign in with email + password. Returns JWT. */

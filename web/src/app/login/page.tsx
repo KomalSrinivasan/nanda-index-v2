@@ -32,6 +32,7 @@ function LoginForm({ mode }: { mode: Mode }) {
   const [displayName, setDisplayName] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [providers, setProviders] = useState<{ google: boolean; github: boolean } | null>(null);
 
   useEffect(() => {
@@ -45,6 +46,7 @@ function LoginForm({ mode }: { mode: Mode }) {
     if (next === "register") params.set("mode", "register");
     else params.delete("mode");
     setError(null);
+    setNotice(null);
     const query = params.toString();
     router.replace(`/login${query ? `?${query}` : ""}`);
   }
@@ -58,14 +60,17 @@ function LoginForm({ mode }: { mode: Mode }) {
     }
     setLoading(true);
     setError(null);
+    setNotice(null);
 
     try {
-      const token =
-        mode === "register"
-          ? await registerWithPassword(email, password, displayName || undefined)
-          : await loginWithPassword(email, password);
-
-      setAuthToken(token);
+      if (mode === "register") {
+        await registerWithPassword(email, password, displayName || undefined);
+        setPassword("");
+        changeMode("login");
+        setNotice(`Check ${email} for a link to confirm your address, then sign in. Already have an account? Sign in, or reset your password.`);
+        return;
+      }
+      setAuthToken(await loginWithPassword(email, password));
       router.replace("/dashboard");
     } catch (err) {
       if (err instanceof ApiError) {
@@ -186,6 +191,11 @@ function LoginForm({ mode }: { mode: Mode }) {
             />
             {mode === "register" && <p id="password-guidance" className="text-xs text-ink-medium">{NEW_PASSWORD_GUIDANCE}</p>}
 
+            {notice && (
+              <p role="status" className="rounded-control border border-[#05603a]/30 bg-[#ecfdf3] px-4 py-2.5 text-sm text-[#05603a]">
+                {notice}
+              </p>
+            )}
             {error && (
               <p role="alert" className="rounded-control border border-[#b42318]/30 bg-[#fef3f2] px-4 py-2.5 text-sm text-[#b42318]">
                 {error}

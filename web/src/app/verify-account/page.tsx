@@ -38,7 +38,7 @@ function VerifyAccountInner() {
     } catch (err) {
       setError(
         err instanceof ApiError && err.status === 400
-          ? "This verification link is invalid or has expired. Sign in and resend it from your dashboard."
+          ? "This verification link is invalid or has expired. Create your account again with the same email to get a new one."
           : "Something went wrong. Please try again.",
       );
     } finally {

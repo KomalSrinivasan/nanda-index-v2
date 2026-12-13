@@ -52,6 +52,19 @@ describe('new password validation in authentication forms', () => {
     expect(router.replace).not.toHaveBeenCalled();
   });
 
+  it('asks a new registrant to confirm their email instead of signing them in', async () => {
+    const user = userEvent.setup();
+    location.query = 'mode=register';
+    render(<LoginPage />);
+    await user.type(screen.getByPlaceholderText('Email'), 'new@example.com');
+    await user.type(screen.getByPlaceholderText('Password'), 'correct-horse-battery');
+    await user.click(screen.getAllByRole('button', { name: 'Create account' }).at(-1)!);
+    expect((await screen.findByRole('status')).textContent).toContain('Check new@example.com');
+    expect(router.replace).toHaveBeenCalledWith('/login');
+    expect(router.replace).not.toHaveBeenCalledWith('/dashboard');
+    expect(Object.keys(localStorage)).toHaveLength(0);
+  });
+
   it('allows an existing long password at sign-in', async () => {
     const user = userEvent.setup();
     render(<LoginPage />);

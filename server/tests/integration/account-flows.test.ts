@@ -204,7 +204,8 @@ describe('account flows', () => {
       method: 'POST', url: '/auth/register',
       payload: { email: 'af-Login@Example.com', password: 'correct-horse-battery' },
     });
-    expect(reg.statusCode).toBe(201);
+    expect(reg.statusCode).toBe(202);
+    await getSql()`UPDATE users SET email_verified = TRUE WHERE lower(email) = 'af-login@example.com'`;
 
     const res = await fastify.inject({
       method: 'POST', url: '/auth/login',
@@ -225,6 +226,8 @@ describe('account flows', () => {
       payload: { email: 'AF-Login2@Example.com', password: 'correct-horse-battery' },
     });
 
-    expect(res.statusCode).toBe(409);
+    expect(res.statusCode).toBe(202);
+    const rows = await getSql()`SELECT 1 FROM users WHERE lower(email) = 'af-login2@example.com'`;
+    expect(rows).toHaveLength(1);
   });
 });

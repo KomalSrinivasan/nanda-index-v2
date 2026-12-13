@@ -46,14 +46,22 @@ async function accountRows(email: string) {
   `;
 }
 
-/** Registers the squatter's account and captures its session and emailed verify link. */
+/** Marks the account verified, as opening its emailed link would, so it can sign in. */
+async function markVerified(email: string): Promise<void> {
+  await getSql()`UPDATE users SET email_verified = true WHERE email = ${email}`;
+}
+
+/** Registers the squatter's account and captures a session for it and its emailed verify link. */
 async function squat(app: FastifyInstance, email: string) {
   const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
   const res = await register(app, email, SQUATTER_PW);
   const line = logSpy.mock.calls.map((c) => String(c[0])).find((l) => l.includes('/verify-account?token='));
   logSpy.mockRestore();
-  expect(res.statusCode).toBe(201);
-  return { session: res.json().token as string, verifyToken: line?.match(/token=([a-f0-9]+)/)?.[1] };
+  expect(res.statusCode).toBe(202);
+  const [row] = await getSql()<{ id: string; tokenVersion: number }[]>`SELECT id, token_version FROM users WHERE email = ${email}`;
+  // Registration returns no session (#143); sign one to check it is revoked later.
+  const session = app.jwt.sign({ userId: row!.id, email, displayName: null, tokenVersion: row!.tokenVersion });
+  return { id: row!.id, session, verifyToken: line?.match(/token=([a-f0-9]+)/)?.[1] };
 }
 
 describe('reclaiming stale unverified accounts at registration', () => {
@@ -79,29 +87,27 @@ describe('reclaiming stale unverified accounts at registration', () => {
 
   it('still refuses an unverified account inside the grace window', async () => {
     const email = `${PREFIX}fresh@example.com`;
-    await squat(app, email);
+    const { id } = await squat(app, email);
     await ageAccount(email, DEFAULT_WINDOW_HOURS - 1);
 
-    const res = await register(app, email, OWNER_PW);
-    expect(res.statusCode).toBe(409);
-    expect(res.json().error).toBe('CONFLICT');
+    expect((await register(app, email, OWNER_PW)).statusCode).toBe(202);
+    expect((await accountRows(email)).map((r) => r.id)).toEqual([id]);
   });
 
-  it('replaces a stale unverified account and issues a working session to the new registrant', async () => {
+  it('replaces a stale unverified account with one the new registrant can sign in to', async () => {
     const email = `${PREFIX}stale@example.com`;
-    await squat(app, email);
-    const [before] = await accountRows(email);
+    const before = await squat(app, email);
     await ageAccount(email, DEFAULT_WINDOW_HOURS + 1);
 
-    const res = await register(app, email, OWNER_PW);
-    expect(res.statusCode).toBe(201);
-    const newSession = res.json().token as string;
+    expect((await register(app, email, OWNER_PW)).statusCode).toBe(202);
 
     const rows = await accountRows(email);
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.id).not.toBe(before!.id);
+    expect(rows[0]!.id).not.toBe(before.id);
     expect(rows[0]!.emailVerified).toBe(false);
-    expect((await me(app, newSession)).statusCode).toBe(200);
+    await markVerified(email);
+    const signedIn = await login(app, email, OWNER_PW);
+    expect((await me(app, signedIn.json().token as string)).statusCode).toBe(200);
   });
 
   it("revokes the stale account's sessions, password and verification link", async () => {
@@ -110,23 +116,24 @@ describe('reclaiming stale unverified accounts at registration', () => {
     expect(verifyToken).toBeTruthy();
     await ageAccount(email, DEFAULT_WINDOW_HOURS + 1);
 
-    expect((await register(app, email, OWNER_PW)).statusCode).toBe(201);
+    expect((await register(app, email, OWNER_PW)).statusCode).toBe(202);
 
     expect((await me(app, oldSession)).statusCode).toBe(401);
-    expect((await login(app, email, SQUATTER_PW)).statusCode).toBe(401);
-    expect((await login(app, email, OWNER_PW)).statusCode).toBe(200);
     const verify = await app.inject({ method: 'POST', url: '/auth/verify-account', payload: { token: verifyToken } });
     expect(verify.statusCode).toBe(400);
     expect((await accountRows(email))[0]!.emailVerified).toBe(false);
+    await markVerified(email);
+    expect((await login(app, email, SQUATTER_PW)).statusCode).toBe(401);
+    expect((await login(app, email, OWNER_PW)).statusCode).toBe(200);
   });
 
   it('never reclaims a verified account, however old', async () => {
     const email = `${PREFIX}verified@example.com`;
     await squat(app, email);
-    await getSql()`UPDATE users SET email_verified = true WHERE email = ${email}`;
+    await markVerified(email);
     await ageAccount(email, DEFAULT_WINDOW_HOURS * 10);
 
-    expect((await register(app, email, OWNER_PW)).statusCode).toBe(409);
+    expect((await register(app, email, OWNER_PW)).statusCode).toBe(202);
     expect((await login(app, email, SQUATTER_PW)).statusCode).toBe(200);
   });
 
@@ -148,7 +155,7 @@ describe('reclaiming stale unverified accounts at registration', () => {
     await getSql()`UPDATE users SET email_verified = false WHERE email = ${email}`;
     await ageAccount(email, DEFAULT_WINDOW_HOURS + 1);
 
-    expect((await register(app, email, OWNER_PW)).statusCode).toBe(409);
+    expect((await register(app, email, OWNER_PW)).statusCode).toBe(202);
     const memberships = await getSql()`SELECT 1 FROM org_memberships WHERE org_id = ${orgId}`;
     expect(memberships).toHaveLength(1);
   });
@@ -159,34 +166,38 @@ describe('reclaiming stale unverified accounts at registration', () => {
       email, displayName: null, avatarUrl: null, provider: 'github',
       providerId: `${PREFIX}gh-1`, emailVerified: false,
     });
+    const [before] = await accountRows(email);
     await ageAccount(email, DEFAULT_WINDOW_HOURS + 1);
 
-    expect((await register(app, email, OWNER_PW)).statusCode).toBe(409);
+    expect((await register(app, email, OWNER_PW)).statusCode).toBe(202);
+    expect((await accountRows(email)).map((r) => r.id)).toEqual([before!.id]);
   });
 
   it('lets exactly one of two concurrent reclaims win', async () => {
     const email = `${PREFIX}race@example.com`;
-    await squat(app, email);
+    const before = await squat(app, email);
     await ageAccount(email, DEFAULT_WINDOW_HOURS + 1);
 
     const [a, b] = await Promise.all([
       register(app, email, OWNER_PW),
       register(app, email, 'competing-password-3'),
     ]);
-    expect([a.statusCode, b.statusCode].sort()).toEqual([201, 409]);
-    expect(await accountRows(email)).toHaveLength(1);
-
-    const winner = a.statusCode === 201 ? a : b;
-    expect((await me(app, winner.json().token as string)).statusCode).toBe(200);
+    expect([a.statusCode, b.statusCode]).toEqual([202, 202]);
+    const rows = await accountRows(email);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).not.toBe(before.id);
+    await markVerified(email);
+    const signIns = await Promise.all([login(app, email, OWNER_PW), login(app, email, 'competing-password-3')]);
+    expect(signIns.map((r) => r.statusCode).sort()).toEqual([200, 401]);
   });
 
-  it('answers two concurrent first registrations with 201 and 409, never a 500', async () => {
+  it('answers two concurrent first registrations alike, never with a 500', async () => {
     const email = `${PREFIX}first-race@example.com`;
     const [a, b] = await Promise.all([
       register(app, email, OWNER_PW),
       register(app, email, 'competing-password-3'),
     ]);
-    expect([a.statusCode, b.statusCode].sort()).toEqual([201, 409]);
+    expect([a.statusCode, b.statusCode]).toEqual([202, 202]);
     expect(await accountRows(email)).toHaveLength(1);
   });
 
@@ -206,10 +217,11 @@ describe('reclaiming stale unverified accounts at registration', () => {
 
     it('reclaims after AUTH_UNVERIFIED_RECLAIM_HOURS', async () => {
       const email = `${PREFIX}short@example.com`;
-      await squat(shortApp, email);
+      const before = await squat(shortApp, email);
       await ageAccount(email, 2);
 
-      expect((await register(shortApp, email, OWNER_PW)).statusCode).toBe(201);
+      expect((await register(shortApp, email, OWNER_PW)).statusCode).toBe(202);
+      expect((await accountRows(email))[0]!.id).not.toBe(before.id);
     });
   });
 });
@@ -229,7 +241,7 @@ describe('registration conflict responses', () => {
     await closeSql();
   });
 
-  it('throttles repeated 409 probes under the per-IP auth rate limit', async () => {
+  it('throttles repeated registration probes under the per-IP auth rate limit', async () => {
     const email = `${PREFIX}probe@example.com`;
     await getSql()`DELETE FROM users WHERE email = ${email}`;
     await upsertUser({
@@ -238,8 +250,8 @@ describe('registration conflict responses', () => {
     });
     const ip = '203.0.113.90';
 
-    expect((await register(rlApp, email, OWNER_PW, ip)).statusCode).toBe(409);
-    expect((await register(rlApp, email, OWNER_PW, ip)).statusCode).toBe(409);
+    expect((await register(rlApp, email, OWNER_PW, ip)).statusCode).toBe(202);
+    expect((await register(rlApp, email, OWNER_PW, ip)).statusCode).toBe(202);
     expect((await register(rlApp, email, OWNER_PW, ip)).statusCode).toBe(429);
   });
 });

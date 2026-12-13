@@ -31,8 +31,28 @@ import { sendPasswordResetEmail, sendAccountVerificationEmail } from '../service
 import { buildConfig, type Config } from '../config/index.js';
 import { createPasswordHasher, newPasswordError, newPasswordSchema } from '../lib/password.js';
 import { apiErrorSchema } from '../types/api/common.js';
+import { findMembershipsByUserId } from '../db/queries/orgMemberships.js';
 
-const INVALID_CREDENTIALS = { error: 'UNAUTHORIZED', detail: 'invalid email or password' } as const;
+const INVALID_CREDENTIALS = {
+  error: 'UNAUTHORIZED',
+  detail: 'invalid email or password, or the account email is not verified yet',
+} as const;
+
+/** A password account that has not opened its verification link and owns nothing yet. */
+async function awaitingVerification(user: User): Promise<boolean> {
+  if (user.provider !== 'email' || user.emailVerified) return false;
+  return (await findMembershipsByUserId(user.id)).length === 0;
+}
+
+/** Emails a verification link; a failure is logged, never surfaced, so the answer stays the same. */
+async function sendVerification(fastify: FastifyInstance, userId: string): Promise<void> {
+  try {
+    const issued = await issueAccountVerifyToken(userId);
+    if (issued) await sendAccountVerificationEmail(issued.email, issued.token);
+  } catch (err) {
+    fastify.log.error(err, 'failed to send account verification email');
+  }
+}
 /** 429 text per lock. Both depend only on the submitted email, never on
  *  whether an account exists, so neither enumerates accounts. */
 const LOCK_DETAIL = {
@@ -287,9 +307,8 @@ export async function registerAuthRoutes(fastify: FastifyInstance): Promise<void
           },
         },
         response: {
-          201: jwtResponseSchema,
+          202: okSchema,
           400: apiErrorSchema,
-          409: apiErrorSchema,
           429: apiErrorSchema,
         },
       },
@@ -301,14 +320,8 @@ export async function registerAuthRoutes(fastify: FastifyInstance): Promise<void
         return reply.code(400).send({ error: 'INVALID_PASSWORD', detail: `password ${passwordError}` });
       }
 
-      // A 409 here does confirm that an email is registered. That is hard to
-      // avoid while sign-up returns a session straight away: it cannot hand
-      // out a session for someone else's account, and a fake 201 would break
-      // the client. The per-IP rate limit on this route bounds probing, and
-      // the dashboard stays locked until the email is verified. An unverified
-      // password account stops holding its email after a grace window and is
-      // replaced here instead (see passwordRegistration.ts), so registering
-      // someone else's address cannot lock its owner out for good.
+      // Same answer whether or not the email is taken (#143). No session comes
+      // back: a new account signs in after opening its email link.
       const passwordHash = await passwords.hash(password);
       const user = await registerPasswordAccount({
         email,
@@ -316,24 +329,16 @@ export async function registerAuthRoutes(fastify: FastifyInstance): Promise<void
         displayName: display_name ?? null,
         reclaimAfterHours: config.auth.unverifiedReclaimHours,
       });
-      if (!user) {
-        return reply.code(409).send({ error: 'CONFLICT', detail: 'email already registered' });
+      if (user) {
+        fastify.analytics.capture('user_signed_up', { method: 'email' });
+        await sendVerification(fastify, user.id);
+      } else {
+        // Registering again is how an unverified account gets a fresh link,
+        // since it cannot sign in to ask for one. Cooldown applies.
+        const holder = await findUserByEmail(email);
+        if (holder?.provider === 'email' && !holder.emailVerified) await sendVerification(fastify, holder.id);
       }
-      fastify.analytics.capture('user_signed_up', { method: 'email' });
-
-      // The session is returned even though the email is unverified, so the
-      // dashboard can show the "verify your email" prompt. Org writes stay
-      // blocked (requireVerifiedAccount) until the link is used.
-      try {
-        const issued = await issueAccountVerifyToken(user.id);
-        if (issued) await sendAccountVerificationEmail(issued.email, issued.token);
-      } catch (err) {
-        // Sign-up still succeeds; the user can resend from the dashboard.
-        fastify.log.error(err, 'failed to send account verification email');
-      }
-
-      const token = await signSession(reply, user, config.jwt.expiresIn);
-      return reply.code(201).send({ token });
+      return reply.code(202).send({ ok: true });
     },
   );
 
@@ -379,7 +384,9 @@ export async function registerAuthRoutes(fastify: FastifyInstance): Promise<void
       // response time does not reveal whether an account exists.
       const user = await findUserByEmail(email);
       const valid = await passwords.verify(password, user?.passwordHash);
-      if (!user || !valid) {
+      // An unverified new account answers exactly like a wrong password, or
+      // signing in would reveal which registrations created an account (#143).
+      if (!user || !valid || (await awaitingVerification(user))) {
         await recordLoginFailure(email, network, lockoutPolicy(config));
         return reply.code(401).send(INVALID_CREDENTIALS);
       }

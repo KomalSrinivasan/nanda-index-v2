@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { createPasswordHasher } from '../../src/lib/password.js';
 import { buildServer } from '../../src/server.js';
 import { getSql, closeSql } from '../../src/db/client.js';
-import { createUserWithPassword } from '../../src/db/queries/users.js';
+import { createVerifiedPasswordUser } from '../helpers/verifiedPasswordUser.js';
 import { createResetToken } from '../../src/db/queries/passwordResetTokens.js';
 
 const PW = 'correct-horse-battery'; // >= 8 chars to satisfy the schema
@@ -16,7 +16,7 @@ async function resetUser(email: string) {
   await sql`DELETE FROM users WHERE email = ${email}`;
   await sql`DELETE FROM login_failures WHERE email = ${email}`;
   const hash = await createPasswordHasher(1).hash(PW);
-  return createUserWithPassword(email, hash, 'Security Test');
+  return createVerifiedPasswordUser(email, hash, 'Security Test');
 }
 
 function login(app: FastifyInstance, email: string, password: string, ip = '127.0.0.1') {

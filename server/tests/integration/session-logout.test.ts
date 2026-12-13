@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildServer } from '../../src/server.js';
 import { getSql, closeSql } from '../../src/db/client.js';
 import { createPasswordHasher } from '../../src/lib/password.js';
-import { createUserWithPassword } from '../../src/db/queries/users.js';
+import { createVerifiedPasswordUser } from '../helpers/verifiedPasswordUser.js';
 
 /**
  * Signing out revokes that session on the server, so a copied token stops
@@ -15,7 +15,7 @@ const PW = 'correct-horse-battery';
 
 async function freshUser(email: string) {
   await getSql()`DELETE FROM users WHERE email = ${email}`;
-  return createUserWithPassword(email, await createPasswordHasher(1).hash(PW), 'Logout Test');
+  return createVerifiedPasswordUser(email, await createPasswordHasher(1).hash(PW), 'Logout Test');
 }
 
 describe('POST /auth/logout', () => {

@@ -62,10 +62,10 @@ const QUICKSTART = [
 const LIFECYCLE = [
   {
     title: "Create an account",
-    body: "Returns a session token right away and emails a verification link. Until you confirm the link, every write to the index answers 403 ACCOUNT_NOT_VERIFIED.",
+    body: "Emails a verification link and answers the same way whether or not the address already has an account. Confirm the link, then sign in.",
     command: (api: string) => `curl -X POST "${api}/auth/register" -H "Content-Type: application/json" \\
   -d '{"email":"you@example.com","password":"a-long-password"}'
-# 201 {"token":"eyJ..."}
+# 202 {"ok":true}
 
 curl -X POST "${api}/auth/verify-account" -H "Content-Type: application/json" \\
   -d '{"token":"<token from the email link>"}'
